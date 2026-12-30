@@ -1,10 +1,12 @@
-"""iCloud simulado para las pruebas: SRP, 2FA, sesión y Drive en memoria. Uso: fake_icloud.py PUERTO"""
-import base64, hashlib, json, sys, uuid
+"""iCloud simulado para las pruebas: SRP, 2FA, sesión, Drive y Notas en memoria. Uso: fake_icloud.py PUERTO"""
+import base64, hashlib, json, sys, uuid, zlib
 from email.parser import BytesParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 import srp._pysrp as srp
+from pyicloud.services.notes.encoding import validate_rich_document
+from pyicloud.services.notes.protobuf import notes_pb2
 
 srp.rfc5054_enable()
 srp.no_username_in_x()
@@ -44,6 +46,68 @@ add(docs["drivewsid"], "An\u0303o.txt", "FILE", "¡Hola desde Drive!".encode()) 
 add(docs["drivewsid"], "vacío.txt", "FILE", b"")
 add(docs["drivewsid"], "foto.bin", "FILE", b"\x00\xff" * 5000)
 add(docs["drivewsid"], "Carta.pages", "FILE", b"PK-paquete", package=True)
+
+
+# Notas
+records = {}
+DEFAULT, NTRASH = "DefaultFolder-CloudKit", "TrashFolder-CloudKit"
+
+
+def b64(text):
+    return base64.b64encode(text if isinstance(text, bytes) else text.encode()).decode()
+
+
+def ref(name):
+    return {"recordName": name, "action": "VALIDATE", "zoneID": {"zoneName": "Notes"}}
+
+
+def record(name, kind, fields, **extra):
+    records[name] = {"recordName": name, "recordType": kind, "recordChangeTag": "a1", "shortGUID": "g" + name,
+                     "fields": {k: {"value": v, "type": "X"} for k, v in fields.items()}, **extra}
+
+
+def folder(name, title, parent=None, **extra):
+    record(name, "Folder", {"TitleEncrypted": b64(title), **({"ParentFolder": ref(parent)} if parent else {})}, **extra)
+
+
+def note(name, title, runs, where=DEFAULT, kind="Note", when=1, asset=False, **extra):
+    """runs: (texto, estilo, extras del tramo)"""
+    store = notes_pb2.NoteStoreProto()
+    body = store.document.note
+    body.note_text = "".join(r[0] for r in runs)
+    for text, style, more in runs:
+        run = body.attribute_run.add(length=len(text.encode("utf-16-le")) // 2)
+        run.paragraph_style.style_type = style
+        for key, value in more.items():
+            if key == "done":
+                run.paragraph_style.checklist.done = value
+            elif key == "indent":
+                run.paragraph_style.indent_amount = value
+            elif key == "object":
+                run.attachment_info.attachment_identifier, run.attachment_info.type_uti = value
+            else:
+                setattr(run, key, value)
+    data = zlib.compress(store.SerializeToString())
+    text = {"TextDataAsset": {"downloadURL": BASE + "/content/" + name + "-${f}"}} if asset else {"TextDataEncrypted": b64(data)}
+    blobs[name + "-nota"] = data
+    record(name, kind, {"TitleEncrypted": b64(title), "SnippetEncrypted": b64("resumen"), "ModificationDate": 1767000000000 + when,
+                        "CreationDate": 1767000000000, "Folder": ref(where), "Folders": [ref(where)], "Deleted": 0, **text}, **extra)
+
+
+folder(DEFAULT, "Notes")
+folder(NTRASH, "Recently Deleted")
+folder("trabajo", "Trabajo")
+folder("ideas", "Ideas", "trabajo")
+folder("equipo", "Equipo", share={"recordName": "s"})
+note("n1", "Compras 🛒", [("Compras 🛒\n", 0, {}), ("Leche\n", 103, {"done": 1}), ("Pan de ", 103, {}), ("ají\n", 103, {"font_weight": 1}),
+                         ("uno\n", 102, {}), ("sub\n", 102, {"indent": 1}), ("dos\n", 102, {}), ("sitio", 3, {"link": "https://example.com"}), ("\n", 3, {}),
+                         ("\ufffc", 3, {"object": ("t1", "com.apple.notes.inlinetextattachment.hashtag")}), (" ", 3, {}),
+                         ("\ufffc", 3, {"object": ("i1", "public.jpeg")}), ("\n", 3, {})], when=5)
+record("t1", "InlineAttachment", {"AltTextEncrypted": b64("#casa")})
+note("n2", "Larga", [("Larga\n", 0, {}), ("texto escondido en archivo\n", 3, {})], "ideas", asset=True, when=4)
+note("n3", "Clave", [("x", 3, {})], kind="PasswordProtectedNote", when=3)
+note("n4", "Vieja", [("Vieja\n", 0, {})], NTRASH, when=9)
+note("n5", "De todos", [("De todos\n", 0, {})], "equipo", when=2)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -130,7 +194,8 @@ class Handler(BaseHTTPRequestHandler):
     # setup.icloud.com
     def account(self):
         return {"dsInfo": {"dsid": "42"}, "hsaTrustedBrowser": True,
-                "webservices": {"drivews": {"url": BASE + "/drivews"}, "docws": {"url": S.get("docws") or BASE + "/docws"}}}
+                "webservices": {"drivews": {"url": BASE + "/drivews"}, "docws": {"url": S.get("docws") or BASE + "/docws"},
+                                "ckdatabasews": {"url": BASE + "/ck"}}}
 
     def logged(self):
         return S["cookie"] and f"X-APPLE-WEBAUTH-TOKEN={S['cookie']}" in (self.headers.get("Cookie") or "")
@@ -153,7 +218,7 @@ class Handler(BaseHTTPRequestHandler):
             S["consent"] = 1
             return self.out(200, {"isDeviceConsentNotificationSent": True})
         if path == "/requestPCS":
-            assert self.json["appName"] == "iclouddrive"
+            assert self.json["appName"] in ("iclouddrive", "notes3")
             return self.out(200, {"status": "success", "message": ""})
         if path == "/logout":
             S["cookie"] = None
@@ -218,6 +283,44 @@ class Handler(BaseHTTPRequestHandler):
             add(folder["drivewsid"], target["path"], "FILE", blobs.pop(key))
             return self.out(200, {"status": {"status_code": 0}, "results": [{"status": {"status_code": 0}}]})
         self.out(404)
+
+    # CloudKit
+    def do_ck(self, path):
+        if not self.logged():
+            return self.out(421)
+        action = path.removeprefix("/database/1/com.apple.notes/production/private")
+        if action == "/changes/zone":
+            zone = self.json["zones"][0]
+            found = [r for r in records.values() if r["recordType"] in zone["desiredRecordTypes"]]
+            start = int(zone.get("syncToken") or 0)
+            page = [{**r, "fields": {k: v for k, v in r["fields"].items() if k in zone["desiredKeys"]}} for r in found[start:start + 2]]
+            return self.out(200, {"zones": [{"records": page, "moreComing": start + 2 < len(found), "syncToken": str(start + 2)}]})
+        if action == "/records/lookup":
+            missing = {"serverErrorCode": "NOT_FOUND"}
+            return self.out(200, {"records": [records.get(r["recordName"]) or {**r, **missing} for r in self.json["records"]]})
+        assert action == "/records/modify"
+        operation, = self.json["operations"]
+        new, name = operation["record"], operation["record"]["recordName"]
+        old = records.get(name)
+        if operation["operationType"] == "create":
+            assert old is None
+            validate_rich_document(base64.b64decode(new["fields"]["TextDataEncrypted"]["value"]))
+            fields = {k: v for k, v in new["fields"].items() if v}
+            records[name] = {**new, "fields": {"Deleted": {"value": 0}, **fields}, "recordChangeTag": "b1", "shortGUID": "g"}
+        elif old["recordChangeTag"] != new["recordChangeTag"] or S.get("conflict"):
+            return self.out(200, {"records": [{"recordName": name, "serverErrorCode": "CONFLICT"}]})
+        else:
+            assert set(new["fields"]) == {"Folder", "Folders", "FoldersModificationDate"}, "mover no debe tocar el contenido"
+            assert new["fields"]["Folder"]["value"]["recordName"] in records
+            old["fields"].update(new["fields"])
+            old["recordChangeTag"] += "+"
+        if S.pop("cut", None):  # Se aplica, pero la respuesta se pierde.
+            return self.close_connection_now()
+        self.out(200, {"records": [records[name]]})
+
+    def close_connection_now(self):
+        self.close_connection = True
+        self.connection.shutdown(2)
 
     def do_content(self, path):
         key = path[1:]

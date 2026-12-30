@@ -19,8 +19,11 @@ const TRACKED: [&str; 6] = [
     "scnt", "X-Apple-ID-Session-Id", "X-Apple-Auth-Attributes", "X-Apple-Session-Token",
     "X-Apple-TwoSV-Trust-Token", "X-Apple-ID-Account-Country",
 ];
+/// Nombres con los que Apple concede el acceso a cada app.
+pub const DRIVE: &str = "iclouddrive";
+pub const NOTES: &str = "notes3";
 const PCS_TTL: Duration = Duration::from_secs(6 * 3600);
-pub const LOGIN_NEEDED: &str = "la sesión de iCloud Drive no existe o caducó; ejecuta `icloud-mcp login-drive` en tu terminal";
+pub const LOGIN_NEEDED: &str = "la sesión de iCloud Drive y Notas no existe o caducó; ejecuta `icloud-mcp login-drive` en tu terminal";
 
 #[derive(Clone)]
 pub struct WebEndpoints {
@@ -120,7 +123,8 @@ impl Phone {
 struct Active {
     dsid: String,
     services: Value,
-    pcs: Option<Instant>,
+    /// Permisos concedidos, por app, y cuándo.
+    pcs: BTreeMap<&'static str, Instant>,
 }
 
 pub struct Web {
@@ -351,7 +355,7 @@ impl Web {
             Value::Number(n) => n.to_string(),
             _ => return Ok(None),
         };
-        Ok(Some(Active { dsid, services: data["webservices"].clone(), pcs: None }))
+        Ok(Some(Active { dsid, services: data["webservices"].clone(), pcs: BTreeMap::new() }))
     }
 
     /// Renueva con el token de confianza guardado; no necesita la contraseña.
@@ -391,23 +395,23 @@ impl Web {
     }
 
     /// Prepara la sesión. Con `consent`, pide en tus dispositivos el permiso de la Protección avanzada.
-    pub async fn connect(&self, consent: bool) -> Result<()> {
+    pub async fn connect(&self, app: &'static str, consent: bool) -> Result<()> {
         let mut guard = self.active.lock().await;
         if guard.is_none() {
             *guard = Some(self.open().await?);
         }
         let active = guard.as_mut().unwrap();
-        if active.pcs.is_none_or(|at| at.elapsed() > PCS_TTL) {
-            self.protected_access(&active.dsid, consent).await?;
-            active.pcs = Some(Instant::now());
+        if active.pcs.get(app).is_none_or(|at| at.elapsed() > PCS_TTL) {
+            self.protected_access(&active.dsid, app, consent).await?;
+            active.pcs.insert(app, Instant::now());
         }
         drop(guard);
         self.save_quietly().await;
         Ok(())
     }
 
-    /// Con la Protección avanzada de datos, Drive exige permiso desde un dispositivo de confianza.
-    async fn protected_access(&self, dsid: &str, consent: bool) -> Result<()> {
+    /// Con la Protección avanzada de datos, Drive y Notas exigen permiso desde un dispositivo de confianza.
+    async fn protected_access(&self, dsid: &str, app: &str, consent: bool) -> Result<()> {
         let call = |path: &str, body: Option<Value>| {
             let request = self.http.post(format!("{}/{path}", self.endpoints.setup)).query(&self.params(dsid));
             self.exchange(if let Some(body) = body { request.json(&body) } else { request })
@@ -441,7 +445,7 @@ impl Web {
             }
         }
         for attempt in 0..10 {
-            let body = json!({"appName": "iclouddrive", "derivedFromUserAction": attempt == 0});
+            let body = json!({"appName": app, "derivedFromUserAction": attempt == 0});
             let reply = call("requestPCS", Some(body)).await?;
             if reply.body["status"] == json!("success") {
                 return Ok(());
@@ -454,9 +458,9 @@ impl Web {
         bail!("tus dispositivos no entregaron el acceso a tiempo; ten uno desbloqueado y reintenta")
     }
 
-    /// Dirección de un servicio (`drivews`, `docws`), según la informó Apple.
+    /// Dirección de un servicio (`drivews`, `docws`, `ckdatabasews`), según la informó Apple.
     async fn service(&self, name: &str) -> Result<(String, String)> {
-        self.connect(false).await?;
+        self.connect(if name == "ckdatabasews" { NOTES } else { DRIVE }, false).await?;
         let guard = self.active.lock().await;
         let active = guard.as_ref().context(LOGIN_NEEDED)?;
         let url = active.services[name]["url"].as_str().with_context(|| format!("tu cuenta no tiene activo {name}"))?;
@@ -488,7 +492,7 @@ impl Web {
             }
             self.save_quietly().await;
             if !reply.status.is_success() {
-                return Err(reply.error("usar iCloud Drive"));
+                return Err(reply.error("usar iCloud"));
             }
             return Ok(reply.body);
         }

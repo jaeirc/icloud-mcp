@@ -1108,6 +1108,7 @@ dependencies = [
  "chrono-tz",
  "cookie_store",
  "directories",
+ "flate2",
  "futures",
  "iana-time-zone",
  "keyring",

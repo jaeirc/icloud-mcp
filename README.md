@@ -1,12 +1,12 @@
 # icloud-mcp
 
-Servidor MCP local, en Rust, para usar **Correo, Calendario, Contactos y Drive de iCloud** desde Claude u otro
-cliente MCP. Le hablas a Claude en lenguaje normal y él usa las herramientas:
+Servidor MCP local, en Rust, para usar **Correo, Calendario, Contactos, Drive y Notas de iCloud** desde Claude u
+otro cliente MCP. Le hablas a Claude en lenguaje normal y él usa las herramientas:
 
 > ¿Qué tengo esta semana en mi calendario de iCloud?
 
 Se ejecuta en tu equipo y se conecta directamente con Apple, sin servidores intermedios. Lo que Claude lee con
-estas herramientas (correos, eventos, archivos) pasa a formar parte de la conversación.
+estas herramientas (correos, eventos, archivos, notas) pasa a formar parte de la conversación.
 
 Proyecto no oficial, sin relación con Apple.
 
@@ -55,13 +55,13 @@ Te pedirá tres datos:
 | Dirección @icloud.com | Tu dirección de iCloud (`@icloud.com`, `@me.com` o `@mac.com`) |
 | Contraseña específica de app | La que acabas de crear. No se ve al escribirla |
 
-### 3. Conectar Drive (opcional)
+### 3. Conectar Drive y Notas (opcional)
 
 ```bash
 ./target/release/icloud-mcp login-drive
 ```
 
-Aquí se usa la contraseña **normal** de tu cuenta de Apple, no la específica de app. Después pide un código de 6
+Aquí se usa la contraseña **normal** de tu cuenta de Apple, no la específica de app. La misma sesión sirve para Drive y Notas. Después pide un código de 6
 dígitos. Puedes escribir el que aparezca en tus dispositivos, recibirlo por SMS con `s1` (o `s2`, según el teléfono) o
 crearlo en el iPhone, en *Ajustes > tu nombre > Inicio de sesión y seguridad > Obtener código de verificación*.
 
@@ -94,6 +94,7 @@ Abre una sesión nueva para que cargue las herramientas. En otros clientes MCP, 
 ✓ Calendario: 2 calendarios
 ✓ Contactos: 120 contactos
 ✓ Drive: 16 elementos en la raíz
+✓ Notas: 40 notas
 ```
 
 ## Cómo se usa
@@ -120,6 +121,11 @@ Pide lo que necesitas. Si también tienes conectados Gmail o Google Calendar, di
 - «Busca el contrato de arriendo y descárgalo»
 - «Sube /home/ana/informe.pdf a Documents»
 
+**Notas**
+- «Busca en mis notas la receta del pan»
+- «¿Qué me falta en la lista de compras?»
+- «Crea una nota con las tareas de esta semana, como lista de pendientes»
+
 Los adjuntos y las descargas quedan en la carpeta `icloud-mcp`, dentro de tu carpeta de Descargas.
 
 ### Comandos
@@ -127,9 +133,9 @@ Los adjuntos y las descargas quedan en la carpeta `icloud-mcp`, dentro de tu car
 | Comando | Qué hace |
 |---|---|
 | `icloud-mcp login` | Conecta Correo, Calendario y Contactos |
-| `icloud-mcp login-drive` | Abre la sesión de Drive |
+| `icloud-mcp login-drive` | Abre la sesión de Drive y Notas |
 | `icloud-mcp status` | Comprueba la conexión con cada servicio |
-| `icloud-mcp logout` | Cierra la sesión de Drive y borra tus datos de este equipo |
+| `icloud-mcp logout` | Cierra la sesión de Drive y Notas, y borra tus datos de este equipo |
 | `icloud-mcp` | Inicia el servidor; lo ejecuta el cliente MCP, no tú |
 
 ## Autorizaciones
@@ -139,7 +145,7 @@ el detalle de la acción. Claude no puede aprobarla por ti y, si no respondes en
 
 También se pide para editar eventos con invitados y para subir o mover archivos si hay carpetas compartidas.
 
-El resto de los cambios, como crear un evento, editar un contacto o renombrar un archivo, **no pasa por esta
+El resto de los cambios, como crear un evento o una nota, editar un contacto o renombrar un archivo, **no pasa por esta
 autorización**. Tu cliente MCP puede pedir su propio permiso antes de usar cada herramienta.
 
 ## Herramientas
@@ -150,6 +156,7 @@ autorización**. Tu cliente MCP puede pedir su propio permiso antes de usar cada
 | Calendario | `calendar_list` `calendar_events` | `calendar_create` `calendar_update` | `calendar_delete`, y `calendar_update` si hay invitados |
 | Contactos | `contacts_search` | `contacts_create` `contacts_update` | `contacts_delete` |
 | Drive | `drive_list` `drive_search` `drive_read` `drive_trash_list` | `drive_download` `drive_upload` `drive_create_folder` `drive_rename` `drive_move` `drive_restore` | `drive_trash` `drive_delete_forever`, y `drive_upload` o `drive_move` si hay carpetas compartidas |
+| Notas | `notes_folders` `notes_search` `notes_read` | `notes_create` `notes_move` | `notes_trash` |
 
 ## Problemas frecuentes
 
@@ -165,7 +172,7 @@ funcionan igual.
 **«Apple rechazó el correo o la contraseña» en `login-drive`**: usa la contraseña normal. No insistas muchas veces
 seguidas, porque Apple puede bloquear la cuenta.
 
-**Drive pide iniciar sesión otra vez**: la sesión caducó y no se pudo renovar. Repite `login-drive`.
+**Drive o Notas piden iniciar sesión otra vez**: la sesión caducó y no se pudo renovar. Repite `login-drive`.
 
 **Con la Protección avanzada de datos activada**: `login-drive` te pedirá aprobar el acceso en uno de tus dispositivos.
 
@@ -176,28 +183,31 @@ seguidas, porque Apple puede bloquear la cuenta.
 - La contraseña específica de app se guarda en el llavero del sistema. `~/.config/icloud-mcp/config.json` contiene solo
   tus direcciones.
 - La contraseña de tu cuenta de Apple se usa solo durante `login-drive` y no se guarda.
-- La sesión de Drive se guarda cifrada en `~/.config/icloud-mcp/drive-session.bin`, con la clave en el llavero. Da acceso a
+- La sesión de Drive y Notas se guarda cifrada en `~/.config/icloud-mcp/drive-session.bin`, con la clave en el llavero. Da acceso a
   tu cuenta en icloud.com hasta que caduque o ejecutes `icloud-mcp logout`.
 - Las credenciales y la sesión solo se envían, cifradas, a servidores de Apple.
 - No se adjuntan ni se suben archivos ocultos ni de carpetas ocultas, como `~/.ssh` o `.env`.
-- Los correos, eventos y archivos pueden contener texto que intente dar órdenes a Claude. Lee el detalle antes de
+- Los correos, eventos, archivos y notas compartidas pueden contener texto que intente dar órdenes a Claude. Lee el detalle antes de
   autorizar un envío o un borrado.
 
 ## Límites
 
-- **Drive no tiene API pública.** Se usa la misma API privada que icloud.com, y Apple puede cambiarla sin aviso. Correo,
+- **Drive y Notas no tienen API pública.** Se usa la misma API privada que icloud.com, y Apple puede cambiarla sin aviso. Correo,
   Calendario y Contactos usan protocolos estándar (IMAP/SMTP, CalDAV y CardDAV) y no dependen de ella.
 - Correo: hasta 20 MB de adjuntos por mensaje, en texto plano.
 - Calendario: en eventos repetidos, editar y borrar afectan a toda la serie. No crea eventos con invitados.
 - Drive: sube archivos de hasta 200 MB y no sobrescribe. La búsqueda es por nombre, no por contenido. No admite llaves de
   seguridad físicas ni cuentas de China continental.
-- Fotos, Notas y Recordatorios no están incluidos.
+- Notas: no edita notas existentes. Las bloqueadas con contraseña aparecen sin su contenido, y las imágenes, tablas y dibujos
+  solo se indican. No escribe en carpetas compartidas ni mueve notas compartidas. No muestra las notas que otra persona
+  comparte contigo.
+- Fotos y Recordatorios no están incluidos.
 
 ## Desarrollo
 
 ```bash
 python3 -m venv /tmp/lab
-/tmp/lab/bin/pip install radicale pymap aiosmtpd srp
+/tmp/lab/bin/pip install radicale pymap aiosmtpd srp pyicloud
 ICLOUD_TEST_BIN=/tmp/lab/bin cargo test -- --include-ignored
 ```
 
@@ -206,5 +216,5 @@ en tu llavero. Python solo se usa para esos servidores.
 
 ## Créditos
 
-El inicio de sesión web y el protocolo de Drive están portados de [pyicloud](https://github.com/timlaing/pyicloud),
+El inicio de sesión web y los protocolos de Drive y Notas están portados de [pyicloud](https://github.com/timlaing/pyicloud),
 con licencia MIT. Ver [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES).

@@ -403,13 +403,13 @@ async fn sign_in_with_two_factor() {
     let saved = web.snapshot().unwrap();
     assert!(!saved.contains("ñandú"));
     let again = apple.web(Some(saved.clone()));
-    again.connect(false).await.unwrap();
+    again.connect(crate::web::DRIVE, false).await.unwrap();
     assert_eq!(apple.set(json!({"protocol": "s2k_fo"})).await["logins"], 1);
 
     // Un equipo de confianza entra sin 2FA, también con la otra variante de contraseña.
     assert!(apple.web(Some(saved)).begin("clave ñandú").await.unwrap().is_none());
     assert!(again.logout().await.unwrap());
-    let nobody = apple.web(None).connect(false).await.unwrap_err().to_string();
+    let nobody = apple.web(None).connect(crate::web::DRIVE, false).await.unwrap_err().to_string();
     assert!(nobody.contains("login-drive"), "{nobody}");
 }
 
@@ -443,9 +443,9 @@ async fn advanced_protection_needs_consent() {
     let apple = Apple::start().await;
     apple.set(json!({"pcs": true})).await;
     let web = apple.signed_in().await;
-    assert!(web.connect(false).await.unwrap_err().to_string().contains("Protección avanzada"));
+    assert!(web.connect(crate::web::DRIVE, false).await.unwrap_err().to_string().contains("Protección avanzada"));
     apple.set(json!({"consent": 1})).await;
-    web.connect(false).await.unwrap();
+    web.connect(crate::web::DRIVE, false).await.unwrap();
 }
 
 #[tokio::test]
@@ -528,4 +528,76 @@ async fn drive_end_to_end() {
     lab.authorize(true);
     lab.call("drive_delete_forever", json!({"trash_id": id})).await.unwrap();
     assert_eq!(lab.call("drive_trash_list", json!({})).await.unwrap()["total"], 0);
+}
+
+#[test]
+fn note_text_limits() {
+    use crate::notes::{Document, compose};
+    for (title, text) in [("", "x"), ("a\nb", ""), ("a", "\u{fffc}"), ("a", "\u{7}")] {
+        assert!(compose(title, text).is_err(), "{title:?} {text:?}");
+    }
+    assert!(compose("a", &"x".repeat(70_000)).is_err());
+    for damaged in [&b""[..], b"hola", &[0x1f, 0x8b, 1], &[0x78, 0x9c, 0x03, 0x00, 0, 0, 0, 1]] {
+        assert!(Document::parse(damaged).is_err());
+    }
+    let (document, snippet) = compose("Título", "").unwrap();
+    assert_eq!((Document::parse(&document).unwrap().render(&Default::default()).as_str(), snippet.as_str()), ("Título", "No additional text"));
+}
+
+#[tokio::test]
+#[ignore = "necesita ICLOUD_TEST_BIN"]
+async fn notes_end_to_end() {
+    let mut apple = Apple::start().await;
+    let web = apple.signed_in().await;
+    let lab = connect(Server::new(None, Some(web)), apple.dir.clone(), apple.fake.take().into_iter().collect()).await;
+    let titles = |v: &Value| v["notes"].as_array().unwrap().iter().map(|n| n["title"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+
+    let folders = lab.call("notes_folders", json!({})).await.unwrap();
+    let paths: Vec<_> = folders.as_array().unwrap().iter().map(|f| (f["path"].as_str().unwrap(), f["notes"].as_u64().unwrap(), f["shared"] == true)).collect();
+    assert_eq!(paths, [("Equipo", 1, true), ("Notas", 2, false), ("Trabajo", 0, false), ("Trabajo/Ideas", 1, false), ("Eliminadas recientemente", 1, false)]);
+
+    // Recientes primero, sin la papelera; por carpeta incluye subcarpetas; el texto largo también se busca.
+    let recent = lab.call("notes_search", json!({})).await.unwrap();
+    assert_eq!(titles(&recent), ["Compras 🛒", "Larga", "Clave", "De todos"]);
+    assert_eq!(titles(&lab.call("notes_search", json!({"folder_id": "trabajo"})).await.unwrap()), ["Larga"]);
+    assert_eq!(titles(&lab.call("notes_search", json!({"folder_id": "TrashFolder-CloudKit"})).await.unwrap()), ["Vieja"]);
+    assert_eq!(titles(&lab.call("notes_search", json!({"query": "ESCONDIDO archivo"})).await.unwrap()), ["Larga"]);
+    assert_eq!(titles(&lab.call("notes_search", json!({"query": "ají"})).await.unwrap()), ["Compras 🛒"]);
+
+    let read = lab.call("notes_read", json!({"note_id": "n1"})).await.unwrap();
+    assert_eq!(read["text"], "Compras 🛒\n- [x] Leche\n- [ ] Pan de ají\n1. uno\n  1. sub\n2. dos\nsitio (https://example.com)\n#casa [imagen]");
+    let locked = lab.call("notes_read", json!({"note_id": "n3"})).await.unwrap();
+    assert!(locked["text"].is_null() && locked["locked"] == true, "{locked}");
+    lab.call("notes_read", json!({"note_id": "trabajo"})).await.unwrap_err();
+    assert!(lab.call("notes_read", json!({"note_id": "nada"})).await.unwrap_err().contains("ya no existe"));
+
+    // Crear, también si se pierde la respuesta: no se informa un error ni se duplica.
+    let text = "Hola 👋 ñandú\n\n- [ ] pendiente\n- [x] lista\n  - sub\n- punto\nfin";
+    let made = lab.call("notes_create", json!({"title": "Nueva", "text": text, "folder_id": "ideas"})).await.unwrap();
+    assert_eq!(made["folder"], "Trabajo/Ideas");
+    let id = made["created"].clone();
+    assert_eq!(lab.call("notes_read", json!({"note_id": id})).await.unwrap()["text"], format!("Nueva\n\n{text}"));
+    apple.set(json!({"cut": true})).await;
+    lab.call("notes_create", json!({"title": "Cortada"})).await.unwrap();
+    assert_eq!(lab.call("notes_search", json!({"query": "cortada"})).await.unwrap()["total"], 1);
+    for folder in ["equipo", "nada", "TrashFolder-CloudKit"] {
+        lab.call("notes_create", json!({"title": "x", "folder_id": folder})).await.unwrap_err();
+    }
+
+    // Mover y eliminar.
+    lab.call("notes_move", json!({"note_id": id, "folder_id": "trabajo"})).await.unwrap();
+    for (note, folder) in [("n3", "trabajo"), ("n5", "trabajo"), ("n1", "equipo"), ("n1", "TrashFolder-CloudKit"), ("n1", "DefaultFolder-CloudKit")] {
+        lab.call("notes_move", json!({"note_id": note, "folder_id": folder})).await.unwrap_err();
+    }
+    apple.set(json!({"conflict": true})).await;
+    assert!(lab.call("notes_move", json!({"note_id": "n1", "folder_id": "trabajo"})).await.unwrap_err().contains("cambió"));
+    apple.set(json!({"conflict": false})).await;
+    assert!(lab.asked().is_empty());
+    assert!(lab.call("notes_trash", json!({"note_id": id})).await.unwrap_err().contains("no autorizó"));
+    assert!(lab.asked()[0].contains("Nueva"));
+    lab.authorize(true);
+    lab.call("notes_trash", json!({"note_id": id})).await.unwrap();
+    assert_eq!(lab.call("notes_search", json!({"query": "ñandú"})).await.unwrap()["total"], 0);
+    lab.call("notes_move", json!({"note_id": id, "folder_id": "ideas"})).await.unwrap();
+    assert_eq!(lab.call("notes_search", json!({"query": "ñandú"})).await.unwrap()["total"], 1);
 }

@@ -6,6 +6,7 @@ mod dav;
 mod drive;
 mod lines;
 mod mail;
+mod notes;
 mod server;
 mod web;
 #[cfg(test)]
@@ -17,11 +18,11 @@ use rmcp::{ServiceExt, transport::stdio};
 use std::io::{IsTerminal, Write};
 use web::{Phone, Web, WebEndpoints};
 
-const HELP: &str = "icloud-mcp: servidor MCP para Correo, Calendario, Contactos y Drive de iCloud
+const HELP: &str = "icloud-mcp: servidor MCP para Correo, Calendario, Contactos, Drive y Notas de iCloud
 
   icloud-mcp          inicia el servidor MCP (lo ejecuta el cliente, no tú)
   icloud-mcp login    guarda y comprueba tu cuenta
-  icloud-mcp login-drive   abre la sesión de iCloud Drive, con 2FA
+  icloud-mcp login-drive   abre la sesión de Drive y Notas, con 2FA
   icloud-mcp status   comprueba la conexión con cada servicio
   icloud-mcp logout   borra la cuenta y la contraseña de este equipo";
 
@@ -169,13 +170,17 @@ async fn check(account: &Account) -> Result<()> {
 
 fn drive_status(config: &Config) -> Result<()> {
     let Some(saved) = config::load_web_session(&config.apple_id)? else {
-        println!("– Drive: sin sesión; ejecuta `icloud-mcp login-drive`");
+        println!("– Drive y Notas: sin sesión; ejecuta `icloud-mcp login-drive`");
         return Ok(());
     };
     let web = Web::new(&config.apple_id, WebEndpoints::icloud(), Some(saved), true)?;
     match runtime()?.block_on(drive::list(&web, "/")) {
         Ok(root) => println!("✓ Drive: {} elementos en la raíz", root["total"]),
         Err(error) => println!("✗ Drive: {error:#}"),
+    }
+    match runtime()?.block_on(notes::search(&web, &Default::default(), "", None, 1)) {
+        Ok(found) => println!("✓ Notas: {} notas", found["total"]),
+        Err(error) => println!("✗ Notas: {error:#}"),
     }
     Ok(())
 }
@@ -185,7 +190,7 @@ fn login_drive() -> Result<()> {
         bail!("ejecuta `icloud-mcp login-drive` en una terminal");
     }
     let config = config::load_config()?;
-    println!("Drive no admite contraseñas específicas de app: usa la contraseña de tu cuenta de Apple.");
+    println!("Drive y Notas no admiten contraseñas específicas de app: usa la contraseña de tu cuenta de Apple.");
     println!("Se usa solo para este inicio de sesión y no se guarda; la sesión queda cifrada en este equipo.\n");
     let password = rpassword::prompt_password(format!("Contraseña de {} (no se muestra): ", config.apple_id))?;
     if password.is_empty() {
@@ -207,10 +212,11 @@ fn login_drive() -> Result<()> {
     }
     runtime.block_on(async {
         web.finish(needs_code).await?;
-        web.connect(true).await?;
+        web.connect(web::DRIVE, true).await?;
+        web.connect(web::NOTES, true).await?;
         let root = drive::list(&web, "/").await?;
         web.save().await?;
-        println!("\n✓ Drive conectado: {} elementos en la raíz.", root["total"]);
+        println!("\n✓ Drive y Notas conectados: {} elementos en la raíz de Drive.", root["total"]);
         Ok(())
     })
 }

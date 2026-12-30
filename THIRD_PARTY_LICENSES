@@ -1,4 +1,4 @@
-Partes de src/web.rs y src/drive.rs están portadas de pyicloud (https://github.com/timlaing/pyicloud):
+Partes de src/web.rs, src/drive.rs y src/notes.rs están portadas de pyicloud (https://github.com/timlaing/pyicloud):
 
 The MIT License (MIT)
 
